@@ -14,6 +14,33 @@ USER_AGENT = "OpenScopeResearchBot/1.0 (+local public-site investigation; no for
 MAX_BYTES = 2_000_000
 _DNS_LOCK = threading.RLock()
 
+def _certificate_error(exc: Exception) -> str:
+    """Return a safe, actionable TLS diagnosis without exposing a traceback."""
+    pending = [exc]
+    seen = set()
+    verify_message = ""
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            verify_message = getattr(current, "verify_message", "") or str(current)
+            break
+        for attr in ("__cause__", "__context__", "reason"):
+            nested = getattr(current, attr, None)
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+        pending.extend(arg for arg in getattr(current, "args", ()) if isinstance(arg, BaseException))
+    message = verify_message.lower()
+    if "hostname mismatch" in message or "doesn't match" in message:
+        return "The site's certificate does not match this hostname."
+    if "expired" in message or "not yet valid" in message:
+        return "The site's HTTPS certificate is expired or not yet valid."
+    if any(x in message for x in ("local issuer", "unable to verify the first certificate", "self-signed certificate")):
+        return "The deployment cannot build a trusted certificate chain for this site (issuer certificate missing or untrusted)."
+    return "The deployment could not complete HTTPS certificate verification."
+
 class NativeTrustAdapter(HTTPAdapter):
     """Use OS trust roots plus Mozilla roots for consistent local/cloud validation."""
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
@@ -106,7 +133,7 @@ def crawl(start_url: str, limit: int, cancelled: threading.Event, on_update):
         except Exception as exc:
             if isinstance(exc, UnsafeDestination): row["error"] = str(exc)
             elif isinstance(exc, ValueError): row["error"] = str(exc)
-            elif isinstance(exc, requests.exceptions.SSLError): row["error"] = "The server could not verify the website's HTTPS certificate."
+            elif isinstance(exc, requests.exceptions.SSLError): row["error"] = _certificate_error(exc)
             elif isinstance(exc, requests.exceptions.Timeout): row["error"] = "Request timed out."
             elif isinstance(exc, requests.exceptions.ConnectionError): row["error"] = "Could not connect to the website."
             else: row["error"] = "Request failed."
