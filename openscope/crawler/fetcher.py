@@ -2,6 +2,7 @@
 from __future__ import annotations
 import threading, time, socket
 import ssl
+import certifi
 from urllib.parse import urlsplit, urljoin
 import requests
 from requests.adapters import HTTPAdapter
@@ -14,9 +15,13 @@ MAX_BYTES = 2_000_000
 _DNS_LOCK = threading.RLock()
 
 class NativeTrustAdapter(HTTPAdapter):
-    """Use Python's native trust store (Windows certificate store on Windows)."""
+    """Use OS trust roots plus Mozilla roots for consistent local/cloud validation."""
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        pool_kwargs["ssl_context"] = ssl.create_default_context()
+        context = ssl.create_default_context()
+        # Vercel/Linux and Windows can ship different root stores. Adding the
+        # Requests CA bundle covers both sets without disabling certificate checks.
+        context.load_verify_locations(cafile=certifi.where())
+        pool_kwargs["ssl_context"] = context
         return super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
 
 def safe_get(url: str, timeout: float = 8) -> requests.Response:
@@ -101,7 +106,7 @@ def crawl(start_url: str, limit: int, cancelled: threading.Event, on_update):
         except Exception as exc:
             if isinstance(exc, UnsafeDestination): row["error"] = str(exc)
             elif isinstance(exc, ValueError): row["error"] = str(exc)
-            elif isinstance(exc, requests.exceptions.SSLError): row["error"] = "HTTPS certificate could not be verified by this computer."
+            elif isinstance(exc, requests.exceptions.SSLError): row["error"] = "The server could not verify the website's HTTPS certificate."
             elif isinstance(exc, requests.exceptions.Timeout): row["error"] = "Request timed out."
             elif isinstance(exc, requests.exceptions.ConnectionError): row["error"] = "Could not connect to the website."
             else: row["error"] = "Request failed."
